@@ -201,6 +201,8 @@
 		};
 
 		usb0: usb@e101000 {
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 			compatible = "lantiq,xrx200-usb";
 			reg = <0xe101000 0x1000
@@ -210,9 +212,16 @@
 			dr_mode = "host";
 			phys = <&usb_phy0>;
 			phy-names = "usb2-phy";
+
+			ehci_port1: port@1 {
+				reg = <1>;
+				#trigger-source-cells = <0>;
+			};
 		};
 
 		usb1: usb@e106000 {
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 			compatible = "lantiq,xrx200-usb";
 			reg = <0xe106000 0x1000>;
@@ -221,16 +230,20 @@
 			dr_mode = "host";
 			phys = <&usb_phy1>;
 			phy-names = "usb2-phy";
+
+			ehci_port2: port@1 {
+				reg = <1>;
+				#trigger-source-cells = <0>;
+			};
 		};
 
 		gswip: switch@e108000 {
 			compatible = "lantiq,xrx330-gswip";
 			#address-cells = <1>;
 			#size-cells = <0>;
-			reg = < 0xe108000 0x3000 /* switch */
-				0xe10b100 0x70   /* mdio */
-				0xe10b1d8 0x30   /* mii */
-				>;
+			reg = <0xe108000 0x3000>, /* switch */
+			      <0xe10b100 0x70>,	  /* mdio */
+			      <0xe10b1d8 0x30>;   /* mii */
 
 			dsa,member = <0 0>;
 
@@ -240,7 +253,7 @@
 
 				port@6 {
 					reg = <0x6>;
-					phy-mode= "internal";
+					phy-mode = "internal";
 					ethernet = <&eth0>;
 
 					fixed-link {
