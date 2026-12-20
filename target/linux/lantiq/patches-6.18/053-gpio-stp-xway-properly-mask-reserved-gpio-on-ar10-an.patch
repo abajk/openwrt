@@ -1,0 +1,38 @@
+From e1f479f3e7f04885bda3ffd7116ff47a17529734 Mon Sep 17 00:00:00 2001
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Date: Sun, 13 Dec 2026 21:02:58 +0100
+Subject: [PATCH 2/3] gpio: stp-xway: properly mask reserved gpio on ar10 and
+ grx390
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Expand the reserved gpio mask to u32. In the ar10 and grx390 families, bits
+8–10 and 17–19 may also be masked. u8 is not sufficient here.
+
+Fixes: 329afb94e005 ("gpio: stp-xway: automatically drive GPHY leds on ar10 and grx390")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/gpio/gpio-stp-xway.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpio/gpio-stp-xway.c
++++ b/drivers/gpio/gpio-stp-xway.c
+@@ -88,7 +88,7 @@ struct xway_stp {
+ 	u8 phy2;	/* 3 bits can be driven by phy2 */
+ 	u8 phy3;	/* 3 bits can be driven by phy3 */
+ 	u8 phy4;	/* 3 bits can be driven by phy4 */
+-	u8 reserved;	/* mask out the hw driven bits in gpio_request */
++	u32 reserved;	/* mask out the hw driven bits in gpio_request */
+ };
+ 
+ /**
+@@ -152,7 +152,7 @@ static int xway_stp_request(struct gpio_
+ {
+ 	struct xway_stp *chip = gpiochip_get_data(gc);
+ 
+-	if ((gpio < 8) && (chip->reserved & BIT(gpio))) {
++	if (chip->reserved & BIT(gpio)) {
+ 		dev_err(gc->parent, "GPIO %d is driven by hardware\n", gpio);
+ 		return -ENODEV;
+ 	}

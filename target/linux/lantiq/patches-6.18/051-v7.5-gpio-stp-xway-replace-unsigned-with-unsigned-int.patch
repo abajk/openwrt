@@ -1,0 +1,39 @@
+From 21b4c11ad5e5146016f66fd63bebad7f20080509 Mon Sep 17 00:00:00 2001
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Date: Sun, 13 Dec 2026 23:37:00 +0100
+Subject: [PATCH] gpio: stp-xway: replace unsigned with unsigned int
+
+Fixes following checkpatch warnings:
+WARNING: Prefer 'unsigned int' to bare use of 'unsigned'
++static int xway_stp_dir_out(struct gpio_chip *gc, unsigned gpio, int val)
+
+WARNING: Prefer 'unsigned int' to bare use of 'unsigned'
++static int xway_stp_request(struct gpio_chip *gc, unsigned gpio)
+
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+Link: https://patch.msgid.link/20261213223709.2025129-1-olek2@wp.pl
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+---
+ drivers/gpio/gpio-stp-xway.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/gpio/gpio-stp-xway.c
++++ b/drivers/gpio/gpio-stp-xway.c
+@@ -136,7 +136,7 @@ static int xway_stp_set(struct gpio_chip
+  *
+  * Same as xway_stp_set, always returns 0.
+  */
+-static int xway_stp_dir_out(struct gpio_chip *gc, unsigned gpio, int val)
++static int xway_stp_dir_out(struct gpio_chip *gc, unsigned int gpio, int val)
+ {
+ 	return xway_stp_set(gc, gpio, val);
+ }
+@@ -148,7 +148,7 @@ static int xway_stp_dir_out(struct gpio_
+  *
+  * We mask out the HW driven pins
+  */
+-static int xway_stp_request(struct gpio_chip *gc, unsigned gpio)
++static int xway_stp_request(struct gpio_chip *gc, unsigned int gpio)
+ {
+ 	struct xway_stp *chip = gpiochip_get_data(gc);
+ 
