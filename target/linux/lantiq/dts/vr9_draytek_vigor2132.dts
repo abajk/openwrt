@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+/dts-v1/;
+
+#include "vr9_draytek_vigor_2xxx.dtsi"
+
+/ {
+	compatible = "draytek,vigor2132", "lantiq,xway", "lantiq,vr9";
+	model = "DrayTek Vigor 2132";
+
+	leds {
+		led-fiber {
+			function = "fiber";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 10 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-phone1 {
+			function = "phone";
+			function-enumerator = <1>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 9 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-phone2 {
+			function = "phone";
+			function-enumerator = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 8 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-usb1 {
+			function = LED_FUNCTION_USB;
+			function-enumerator = <1>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 14 GPIO_ACTIVE_HIGH>;
+			trigger-sources = <&ehci_port1>;
+			linux,default-trigger = "usbport";
+		};
+
+		led-usb2 {
+			function = LED_FUNCTION_USB;
+			function-enumerator = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 13 GPIO_ACTIVE_HIGH>;
+			trigger-sources = <&ehci_port2>;
+			linux,default-trigger = "usbport";
+		};
+
+		led-vpn {
+			function = "vpn";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 11 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-wan {
+			function = LED_FUNCTION_WAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 12 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-wlan {
+			function = LED_FUNCTION_WLAN;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&stp 0 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x4000000>;
+	};
+};
+
+&state_default {
+	qca8k-interrupt {
+		lantiq,groups = "exin1";
+		lantiq,function = "exin";
+		lantiq,output = <0>;
+	};
+};
+
+&gswip_mdio {
+	ethernet-switch@10 {
+		reset-gpios = <&gpio 37 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&icu0>;
+		interrupts = <135>;
+
+		ethernet-ports {
+			ethernet-port@1 {
+				label = "lan1";
+
+				leds {
+					led@0 {
+						function-enumerator = <1>;
+					};
+
+					led@1 {
+						function-enumerator = <1>;
+					};
+				};
+			};
+
+			ethernet-port@2 {
+				label = "lan2";
+
+				leds {
+					led@0 {
+						function-enumerator = <2>;
+					};
+
+					led@1 {
+						function-enumerator = <2>;
+					};
+				};
+			};
+
+			ethernet-port@3 {
+				label = "lan3";
+
+				leds {
+					led@0 {
+						function-enumerator = <3>;
+					};
+
+					led@1 {
+						function-enumerator = <3>;
+					};
+				};
+			};
+
+			ethernet-port@4 {
+				label = "lan4";
+
+				leds {
+					led@0 {
+						function-enumerator = <4>;
+					};
+
+					led@1 {
+						function-enumerator = <4>;
+					};
+				};
+			};
+
+			ethernet-port@6 {
+				reg = <6>;
+				label = "wan";
+				phy-mode = "sgmii";
+				qca,sgmii-enable-pll;
+
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+				};
+			};
+		};
+	};
+};

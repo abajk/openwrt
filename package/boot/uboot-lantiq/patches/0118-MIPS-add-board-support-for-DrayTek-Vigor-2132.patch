@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenWrt <openwrt@openwrt.org>
+Date: Sun, 27 Dec 2026 22:34:00 +0100
+Subject: [PATCH] MIPS: add board support for DrayTek Vigor 2132
+
+Reuses board/draytek/vigor2860/ with DrayBoot RAM entry 0xA0028000
+(Vigor2132-DrayBoot-v5 jumps to 0x80028000 instead of 0x80020000).
+
+---
+ boards.cfg                  |  1 +
+ include/configs/vigor2132.h | 21 +++++++++++++++++++++
+ 2 files changed, 22 insertions(+)
+ create mode 100644 include/configs/vigor2132.h
+
+--- a/boards.cfg
++++ b/boards.cfg
+@@ -1255,4 +1255,5 @@ Orphan  powerpc     mpc8xx         -
+ Orphan  powerpc     mpc8xx         -           -               mbx8xx              MBX                                  -                                                                                                                                 -
+ Orphan  powerpc     mpc8xx         -           -               mbx8xx              MBX860T                              -                                                                                                                                 -
+ Orphan  powerpc     mpc8xx         -           -               nx823               NX823                                -                                                                                                                                 -
+ Active	mips	mips32	vrx200	draytek	vigor2860	vigor2860_ram	vigor2860:SYS_BOOT_RAM	Gregory Dymarek
++Active	mips	mips32	vrx200	draytek	vigor2860	vigor2132_ram	vigor2132:SYS_BOOT_RAM	Aleksander Jan Bajkowski
+--- /dev/null
++++ b/include/configs/vigor2132.h
+@@ -0,0 +1,21 @@
++/*
++ * SPDX-License-Identifier:	GPL-2.0+
++ */
++
++#ifndef __CONFIG_VIGOR2132_H
++#define __CONFIG_VIGOR2132_H
++
++#include "vigor2860.h"
++
++#undef CONFIG_MACH_TYPE
++#define CONFIG_MACH_TYPE	"Vigor2132"
++#undef CONFIG_IDENT_STRING
++#define CONFIG_IDENT_STRING	" "CONFIG_MACH_TYPE
++#undef CONFIG_BOARD_NAME
++#define CONFIG_BOARD_NAME	"DrayTek Vigor 2132"
++
++/* DrayBoot RAM entry on Vigor 2132: phys 0x28000, uncached KSEG1 alias */
++#undef CONFIG_SYS_TEXT_BASE
++#define CONFIG_SYS_TEXT_BASE	0xA0028000
++
++#endif /* __CONFIG_VIGOR2132_H */

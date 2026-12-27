@@ -334,6 +334,29 @@ define Device/buffalo_wbmr-300hpd
 endef
 TARGET_DEVICES += buffalo_wbmr-300hpd
 
+define Device/draytek_vigor2132
+  $(Device/dsa-migration)
+  $(Device/NAND)
+  DEVICE_VENDOR := DrayTek
+  DEVICE_MODEL := Vigor 2132
+  DEVICE_VARIANT := FVn
+  SOC := vr9
+  KERNEL_SIZE := 4096k
+  IMAGE_SIZE := 27392k
+  UBINIZE_OPTS := -E 5
+  IMAGES += factory.bin
+  IMAGE/factory.bin := append-ubi | draytek-factory
+  UBOOT_PATH := $(STAGING_DIR_IMAGE)/vigor2132_ram-u-boot.bin
+  DEVICE_PACKAGES := kmod-dsa-qca8k kmod-phy-qca83xx kmod-usb-dwc2 \
+	xrx200-rev1.2-phy11g-firmware rt2800-pci-firmware kmod-rt2800-pci \
+	wpad-basic-mbedtls kmod-usb-ledtrig-usbport \
+	-ltq-vdsl-vr9-vectoring-fw-installer -kmod-ltq-vdsl-vr9-mei \
+	-kmod-ltq-vdsl-vr9 -kmod-ltq-atm-vr9 -kmod-ltq-ptm-vr9 \
+	-ltq-vdsl-vr9-app -dsl-vrx200-firmware-xdsl-a \
+	-dsl-vrx200-firmware-xdsl-b-patch -ppp-mod-pppoa
+endef
+TARGET_DEVICES += draytek_vigor2132
+
 define Device/draytek_vigor2860
   $(Device/dsa-migration)
   $(Device/NAND)

@@ -66,6 +66,16 @@ buffalo,wbmr-300hpd)
 	ucidef_set_led_switch "lan3" "LAN3" "green:lan3" "switch0" "0x20"
 	ucidef_set_led_default "router" "router" "green:router" "1"
 	;;
+draytek,vigor2132)
+	ucidef_set_led_wlan "wlan" "WLAN" "green:wlan" "phy0tpt"
+	ucidef_set_led_netdev "fiber" "FIBER" "green:fiber" "wan" "link"
+	ucidef_set_led_netdev "wan" "WAN" "green:wan" "wan" "link tx rx"
+	for i in 1 2 3 4; do
+		p="qca8k-1.0:0$((i - 1))"
+		ucidef_set_led_netdev "lan${i}_link" "LAN$i link" "$p:green:lan-$i" "lan$i" "link"
+		ucidef_set_led_netdev "lan${i}_act" "LAN$i act" "$p:green:activity-$i" "lan$i" "tx rx"
+	done
+	;;
 draytek,vigor2860)
 	ucidef_set_led_wlan "wlan2g" "WLAN 2.4G" "green:wlan-2ghz" "phy1tpt"
 	ucidef_set_led_wlan "wlan5g" "WLAN 5G" "green:wlan-5ghz" "phy0tpt"

@@ -22,6 +22,7 @@ lantiq_setup_interfaces()
 	avm,fritz5490|\
 	avm,fritz5490-micron|\
 	bt,homehub-v5a|\
+	draytek,vigor2132|\
 	lantiq,easy80920-nand|\
 	lantiq,easy80920-nor|\
 	zyxel,p-2812hnu-f1|\
@@ -78,7 +79,8 @@ lantiq_setup_dsl()
 		annex="b"
 		;;
 	avm,fritz5490|\
-	avm,fritz5490-micron)
+	avm,fritz5490-micron|\
+	draytek,vigor2132)
 		return
 		;;
 	esac
