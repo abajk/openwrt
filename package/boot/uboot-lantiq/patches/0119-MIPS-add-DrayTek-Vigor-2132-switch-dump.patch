@@ -1,0 +1,400 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenWrt <openwrt@openwrt.org>
+Date: Sat, 28 Dec 2026 21:00:00 +0100
+Subject: [PATCH] MIPS: add Vigor 2132 switch diagnostic U-Boot
+
+Add a separate RAM-boot variant which dumps GSWIP and QCA8337 port
+registers through the switch management interface.  The diagnostic variant
+skips the normal Ethernet initialization and the DrayBoot NAND slot
+conversion, and runs switchdump as its boot command.
+
+---
+diff --git a/boards.cfg b/boards.cfg
+--- a/boards.cfg
++++ b/boards.cfg
+@@ -1257,3 +1257,4 @@
+ Orphan  powerpc     mpc8xx         -           -               nx823               NX823                                -                                                                                                                                 -
+ Active	mips	mips32	vrx200	draytek	vigor2860	vigor2860_ram	vigor2860:SYS_BOOT_RAM	Gregory Dymarek
+ Active	mips	mips32	vrx200	draytek	vigor2860	vigor2132_ram	vigor2132:SYS_BOOT_RAM	Aleksander Jan Bajkowski
++Active	mips	mips32	vrx200	draytek	vigor2860	vigor2132_dump	vigor2132_dump:SYS_BOOT_RAM	OpenWrt
+diff --git a/board/draytek/vigor2860/Makefile b/board/draytek/vigor2860/Makefile
+--- a/board/draytek/vigor2860/Makefile
++++ b/board/draytek/vigor2860/Makefile
+@@ -8,8 +8,10 @@
+ 
+ LIB	= $(obj)lib$(BOARD).o
+ 
+-COBJS	= $(BOARD).o
++COBJS-y	= $(BOARD).o
++COBJS-$(CONFIG_VIGOR2132_DUMP) += vigor2132_dump.o
+ 
++COBJS	:= $(sort $(COBJS-y))
+ SRCS	:= $(SOBJS:.o=.S) $(COBJS:.o=.c)
+ OBJS	:= $(addprefix $(obj),$(COBJS))
+ SOBJS	:= $(addprefix $(obj),$(SOBJS))
+diff --git a/board/draytek/vigor2860/vigor2860.c b/board/draytek/vigor2860/vigor2860.c
+--- a/board/draytek/vigor2860/vigor2860.c
++++ b/board/draytek/vigor2860/vigor2860.c
+@@ -216,6 +216,9 @@
+ 
+ int board_eth_init(bd_t * bis)
+ {
++#ifdef CONFIG_VIGOR2132_DUMP
++	return 0;
++#else
+ 	const enum ltq_gphy_clk clk = LTQ_GPHY_CLK_25MHZ_PLL0;
+ 	const ulong fw_addr = 0x80FF0000;
+ 	#define RCU_GF_MDIO_ADD  0xBF203044
+@@ -238,13 +241,16 @@
+ 	ltq_rcu_gphy_boot(0, fw_addr);
+ 	ltq_rcu_gphy_boot(1, fw_addr);
+ 	return ltq_eth_initialize(&eth_board_config);
++#endif
+ }
+ 
+ int misc_init_r(void)
+ {
+ 	/* shrink the DrayBoot slot header to U-Boot only (first boot only) */
++#ifndef CONFIG_VIGOR2132_DUMP
+ 	convert_drayboot_image();
+-
+-	return 0;
+-}
+-
++#endif
++
++	return 0;
++}
++
+diff --git a/include/configs/vigor2132_dump.h b/include/configs/vigor2132_dump.h
+--- /dev/null
++++ b/include/configs/vigor2132_dump.h
+@@ -0,0 +1,23 @@
++/*
++ * SPDX-License-Identifier: GPL-2.0+
++ */
++
++#ifndef __CONFIG_VIGOR2132_DUMP_H
++#define __CONFIG_VIGOR2132_DUMP_H
++
++#define CONFIG_VIGOR2132_DUMP	1
++
++#include "vigor2132.h"
++
++#undef CONFIG_IDENT_STRING
++#define CONFIG_IDENT_STRING	" Vigor2132-switchdump"
++#undef CONFIG_BOARD_NAME
++#define CONFIG_BOARD_NAME	"DrayTek Vigor 2132 (switch dump)"
++
++/* Run the diagnostic once at startup and do not boot a kernel. */
++#undef CONFIG_BOOTDELAY
++#define CONFIG_BOOTDELAY	0
++#undef CONFIG_BOOTCOMMAND
++#define CONFIG_BOOTCOMMAND	"switchdump"
++
++#endif /* __CONFIG_VIGOR2132_DUMP_H */
+diff --git a/board/draytek/vigor2860/vigor2132_dump.c b/board/draytek/vigor2860/vigor2132_dump.c
+--- /dev/null
++++ b/board/draytek/vigor2860/vigor2132_dump.c
+@@ -0,0 +1,301 @@
++/*
++ * Diagnostic switch register dump for the DrayTek Vigor 2132.
++ *
++ * SPDX-License-Identifier: GPL-2.0+
++ */
++
++#include <common.h>
++#include <command.h>
++#include <asm/gpio.h>
++#include <asm/io.h>
++#include <asm/processor.h>
++#include <asm/lantiq/io.h>
++#include <asm/lantiq/pm.h>
++#include <asm/arch/soc.h>
++#include <asm/arch/switch.h>
++
++#define DUMP_GSWIP_PORTS		7
++#define DUMP_GSWIP_MDIO_BASE	0xc40
++#define DUMP_GSWIP_MII_BASE	0xc76
++#define DUMP_QCA8337_ADDR		0x10
++#define DUMP_QCA8337_PAGE_ADDR		0x18
++#define DUMP_QCA8337_PORTS		7
++#define DUMP_QCA8337_DEVICE_ID		0x13
++#define DUMP_MDIO_POLL_COUNT		1000
++#define DUMP_MDIO_POLL_DELAY_US		10
++
++/* QCA8337 32-bit registers are accessed through two 16-bit MDIO reads. */
++#define DUMP_QCA_REG_MASK_CTRL		0x000
++#define DUMP_QCA_REG_MAX_FRAME_SIZE	0x078
++#define DUMP_QCA_REG_SGMII_CTRL		0x0e0
++#define DUMP_QCA_REG_PORT0_PAD_CTRL	0x004
++#define DUMP_QCA_REG_PORT5_PAD_CTRL	0x008
++#define DUMP_QCA_REG_PORT6_PAD_CTRL	0x00c
++#define DUMP_QCA_REG_PORT_STATUS(p)	(0x07c + (p) * 4)
++#define DUMP_QCA_REG_PORT_HDR_CTRL(p)	(0x09c + (p) * 4)
++#define DUMP_QCA_REG_PORT_VLAN_CTRL0(p)	(0x420 + (p) * 8)
++#define DUMP_QCA_REG_PORT_VLAN_CTRL1(p)	(0x424 + (p) * 8)
++#define DUMP_QCA_PORT_LOOKUP_CTRL(p)	(0x660 + (p) * 0xc)
++#define DUMP_QCA_REG_PORT_HOL_CTRL0(p)	(0x970 + (p) * 8)
++#define DUMP_QCA_REG_PORT_HOL_CTRL1(p)	(0x974 + (p) * 8)
++
++static struct vr9_switch_regs *dump_regs =
++	(struct vr9_switch_regs *)CKSEG1ADDR(LTQ_SWITCH_BASE);
++static int dump_qca_page = -1;
++static int dump_qca_error;
++
++static u32 dump_gswip_read(u32 offset)
++{
++	return ltq_readl((void *)(CKSEG1ADDR(LTQ_SWITCH_BASE) + offset * 4));
++}
++
++static int dump_mdio_wait(void)
++{
++	int i;
++
++	for (i = 0; i < DUMP_MDIO_POLL_COUNT; i++) {
++		if (!(ltq_readl(&dump_regs->mdio.mdio_ctrl) & MDIO_CTRL_MBUSY))
++			return 0;
++		udelay(DUMP_MDIO_POLL_DELAY_US);
++	}
++
++	return -1;
++}
++
++static int dump_mdio_read(u8 phy, u8 reg, u16 *value)
++{
++	u32 ctrl;
++
++	if (dump_mdio_wait())
++		return -1;
++
++	ctrl = MDIO_CTRL_MBUSY | MDIO_CTRL_OP_READ |
++		((phy & 0x1f) << MDIO_CTRL_PHYAD_SHIFT) |
++		(reg & MDIO_CTRL_REGAD_MASK);
++	ltq_writel(&dump_regs->mdio.mdio_ctrl, ctrl);
++
++	if (dump_mdio_wait())
++		return -1;
++
++	*value = ltq_readl(&dump_regs->mdio.mdio_read) & 0xffff;
++	return 0;
++}
++
++static int dump_mdio_write(u8 phy, u8 reg, u16 value)
++{
++	u32 ctrl;
++
++	if (dump_mdio_wait())
++		return -1;
++
++	ltq_writel(&dump_regs->mdio.mdio_write, value);
++	ctrl = MDIO_CTRL_MBUSY | MDIO_CTRL_OP_WRITE |
++		((phy & 0x1f) << MDIO_CTRL_PHYAD_SHIFT) |
++		(reg & MDIO_CTRL_REGAD_MASK);
++	ltq_writel(&dump_regs->mdio.mdio_ctrl, ctrl);
++
++	return dump_mdio_wait();
++}
++
++/*
++ * The normal board Ethernet init resets MACs and loads GPHY firmware.  The
++ * diagnostic image only needs the management clock and MDIO block enabled.
++ */
++static void dump_mdio_init(void)
++{
++	u32 mdc_cfg;
++
++	if (ltq_pm_enable(LTQ_PM_ETH))
++		puts("switchdump: warning: could not enable Ethernet power domain\n");
++
++	/* MII/MDIO and MDC, with MDC push-pull for the external QCA8337. */
++	gpio_set_altfunc(42, GPIO_ALTSEL_SET, GPIO_ALTSEL_CLR, GPIO_DIR_OUT);
++	gpio_set_altfunc(43, GPIO_ALTSEL_SET, GPIO_ALTSEL_CLR, GPIO_DIR_OUT);
++
++	ltq_setbits(&dump_regs->mdio.glob_ctrl, MDIO_GLOB_CTRL_SE);
++	ltq_writel(&dump_regs->mdio.mdc_cfg_0, 0);
++	/* Match the XRX200 Linux driver: preserve upper bits and use 0x09. */
++	mdc_cfg = ltq_readl(&dump_regs->mdio.mdc_cfg_1);
++	ltq_writel(&dump_regs->mdio.mdc_cfg_1,
++		   (mdc_cfg & ~0xff) | 0x09);
++	__asm__ __volatile__("sync" ::: "memory");
++}
++
++static void dump_gswip_block(const char *name, unsigned int port,
++			     unsigned int base, unsigned int stride,
++			     unsigned int count)
++{
++	unsigned int i;
++	unsigned int offset = base + port * stride;
++
++	printf("  %s@0x%03x:", name, offset);
++	for (i = 0; i < count; i++)
++		printf(" %08x", dump_gswip_read(offset + i));
++	printf("\n");
++}
++
++static void dump_gswip_ports(void)
++{
++	int port;
++
++	printf("GSWIP version=0x%08x\n", dump_gswip_read(0x13));
++
++	for (port = 0; port < DUMP_GSWIP_PORTS; port++) {
++		printf("GSWIP port %d:\n", port);
++
++		/* BM port configuration and RMON control. */
++		dump_gswip_block("BM", port, 0x080, 2, 2);
++		/* All ten PCE port registers, including VLAN and STP state. */
++		dump_gswip_block("PCE", port, 0x480, 0x0a, 10);
++		/* MAC status, interrupt and control registers. */
++		dump_gswip_block("MAC", port, 0x900, 0x0c, 12);
++		dump_gswip_block("FDMA", port, 0xa80, 6, 6);
++		dump_gswip_block("SDMA", port, 0xbc0, 6, 6);
++
++		if (port < 6)
++			printf("  MDIO_PHY@0x%03x: %08x\n",
++			       DUMP_GSWIP_MDIO_BASE + 0x15 - port,
++			       dump_gswip_read(DUMP_GSWIP_MDIO_BASE + 0x15 - port));
++	}
++
++	/*
++	 * MII and MDIO are separate resources, not offsets from the GSWIP
++	 * core base. Dump the MII window raw: U-Boot and Linux disagree on
++	 * the PCDU5 offset, so do not assign a potentially wrong name to it.
++	 */
++	dump_gswip_block("MII_RAW", 0, DUMP_GSWIP_MII_BASE, 1, 0x0c);
++}
++
++static int dump_qca_set_page(u16 page)
++{
++	if (dump_qca_page == page)
++		return 0;
++
++	/* QCA8337 page selector; no port configuration register is written. */
++	if (dump_mdio_write(DUMP_QCA8337_PAGE_ADDR, 0, page)) {
++		dump_qca_page = -1;
++		dump_qca_error = 1;
++		return -1;
++	}
++
++	dump_qca_page = page;
++	udelay(1000);
++	return 0;
++}
++
++static int dump_qca_read(u32 reg, u32 *value)
++{
++	u32 tmp = reg;
++	u16 r1, r2, page, lo, hi;
++
++	/* Same address splitting as the Linux qca8k MDIO regmap. */
++	tmp >>= 1;
++	r1 = tmp & 0x1e;
++	tmp >>= 5;
++	r2 = tmp & 0x7;
++	tmp >>= 3;
++	page = tmp & 0x3ff;
++
++	if (dump_qca_set_page(page))
++		return -1;
++
++	if (dump_mdio_read(DUMP_QCA8337_ADDR | r2, r1, &lo) ||
++	    dump_mdio_read(DUMP_QCA8337_ADDR | r2, r1 + 1, &hi)) {
++		dump_qca_page = -1;
++		dump_qca_error = 1;
++		return -1;
++	}
++
++	*value = (u32)lo | ((u32)hi << 16);
++	return 0;
++}
++
++static void dump_qca_reg(const char *name, u32 reg)
++{
++	u32 value;
++
++	if (dump_qca_read(reg, &value)) {
++		printf("  %s@0x%03x=ERROR\n", name, reg);
++		return;
++	}
++
++	printf("  %s@0x%03x=%08x\n", name, reg, value);
++}
++
++static int dump_qca8337_ports(void)
++{
++	u32 id;
++	int port, ret = -1;
++
++	dump_qca_page = -1;
++	dump_qca_error = 0;
++
++	if (dump_qca_read(DUMP_QCA_REG_MASK_CTRL, &id)) {
++		puts("QCA8337: initial MDIO read failed\n");
++		goto out;
++	}
++
++	printf("QCA8337 mask_ctrl=0x%08x\n", id);
++	if (((id >> 8) & 0xff) != DUMP_QCA8337_DEVICE_ID) {
++		printf("QCA8337: unexpected device id 0x%02x, expected 0x%02x\n",
++		       (id >> 8) & 0xff, DUMP_QCA8337_DEVICE_ID);
++		goto out;
++	}
++
++	dump_qca_reg("MAX_FRAME_SIZE", DUMP_QCA_REG_MAX_FRAME_SIZE);
++	dump_qca_reg("SGMII_CTRL", DUMP_QCA_REG_SGMII_CTRL);
++
++	for (port = 0; port < DUMP_QCA8337_PORTS; port++) {
++		printf("QCA8337 port %d:\n", port);
++
++		if (port == 0)
++			dump_qca_reg("PAD", DUMP_QCA_REG_PORT0_PAD_CTRL);
++		else if (port == 5)
++			dump_qca_reg("PAD", DUMP_QCA_REG_PORT5_PAD_CTRL);
++		else if (port == 6)
++			dump_qca_reg("PAD", DUMP_QCA_REG_PORT6_PAD_CTRL);
++		else
++			puts("  PAD=n/a\n");
++
++		dump_qca_reg("STATUS", DUMP_QCA_REG_PORT_STATUS(port));
++		dump_qca_reg("HDR_CTRL", DUMP_QCA_REG_PORT_HDR_CTRL(port));
++		dump_qca_reg("VLAN_CTRL0", DUMP_QCA_REG_PORT_VLAN_CTRL0(port));
++		dump_qca_reg("VLAN_CTRL1", DUMP_QCA_REG_PORT_VLAN_CTRL1(port));
++		dump_qca_reg("LOOKUP_CTRL", DUMP_QCA_PORT_LOOKUP_CTRL(port));
++		dump_qca_reg("HOL_CTRL0", DUMP_QCA_REG_PORT_HOL_CTRL0(port));
++		dump_qca_reg("HOL_CTRL1", DUMP_QCA_REG_PORT_HOL_CTRL1(port));
++	}
++
++	/* Linux accesses internal PHYs through MDIO_MASTER_CTRL, which has
++	 * side effects. This diagnostic intentionally dumps switch ports only.
++	 */
++	ret = dump_qca_error ? -1 : 0;
++
++out:
++	/* Leave the indirect register window at its normal initial page. */
++	if ((dump_qca_page >= 0 || dump_qca_error) && dump_qca_set_page(0))
++		ret = -1;
++
++	return ret;
++}
++
++static int do_switchdump(cmd_tbl_t *cmdtp, int flag, int argc,
++			 char * const argv[])
++{
++	int ret = 0;
++
++	build_check_vr9_registers();
++	dump_mdio_init();
++
++	puts("Vigor 2132 switch register dump (read-only)\n");
++	dump_gswip_ports();
++	if (dump_qca8337_ports())
++		ret = 1;
++	puts("switchdump finished\n");
++
++	return ret;
++}
++
++U_BOOT_CMD(switchdump, 1, 0, do_switchdump,
++	   "dump Vigor 2132 GSWIP and QCA8337 port registers",
++	   "Read-only diagnostic; does not boot Linux or write NAND.");

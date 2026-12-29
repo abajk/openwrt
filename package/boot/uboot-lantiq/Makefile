@@ -338,6 +338,11 @@ define U-Boot/vigor2132_ram
   BUILD_DEVICES:=draytek_vigor2132
 endef
 
+define U-Boot/vigor2132_dump
+  NAME:=DrayTek Vigor 2132 (switch register dump, RAM, chainloaded by DrayBoot)
+  BUILD_SUBTARGET:=xrx200
+endef
+
 define U-Boot/vigor2860_ram
   NAME:=DrayTek Vigor 2860 (RAM, chainloaded by DrayBoot)
   BUILD_SUBTARGET:=xrx200
@@ -362,7 +367,7 @@ UBOOT_TARGETS:= \
 	p2812hnufx_ram p2812hnufx_nandspl \
 	vgv7510kw22_brn vgv7510kw22_nor vgv7510kw22_ram \
 	vgv7519_brn vgv7519_nor vgv7519_ram \
-	vigor2132_ram \
+	vigor2132_ram vigor2132_dump \
 	vigor2860_ram
 
 define CompressVR9Firmware
