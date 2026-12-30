@@ -1,0 +1,214 @@
+Subject: [PATCH] net: dsa: qca8k: handle internal PHY interrupts
+
+Route the switch's shared PHY interrupt through a nested interrupt domain.
+Enable link-change interrupts in the QCA8337 PHY driver. Switches without
+an interrupt continue to use polling.
+
+---
+--- a/drivers/net/dsa/qca/Kconfig
++++ b/drivers/net/dsa/qca/Kconfig
+@@ -11,6 +11,7 @@ config NET_DSA_AR9331
+ config NET_DSA_QCA8K
+ 	tristate "Qualcomm Atheros QCA8K Ethernet switch family support"
+ 	select NET_DSA_TAG_QCA
++	select IRQ_DOMAIN
+ 	select REGMAP
+ 	help
+ 	  This enables support for the Qualcomm Atheros QCA8K Ethernet
+--- a/Documentation/devicetree/bindings/net/dsa/qca8k.yaml
++++ b/Documentation/devicetree/bindings/net/dsa/qca8k.yaml
+@@ -38,6 +38,9 @@
+   reg:
+     maxItems: 1
+ 
++  interrupts:
++    maxItems: 1
++
+   reset-gpios:
+     description:
+       GPIO to be used to reset the whole device
+--- a/drivers/net/dsa/qca/qca8k.h
++++ b/drivers/net/dsa/qca/qca8k.h
+@@ -455,6 +455,10 @@
+ 	u8 port_isolated_map;
+ 	struct qca8k_ports_config ports_config;
+ 	struct regmap *regmap;
++	struct irq_domain *irqdomain;
++	struct mutex irq_lock; /* Protect irq_mask while programming the switch. */
++	unsigned int irq_mask;
++	unsigned int phy_irq;
+ 	struct mii_bus *bus;
+ 	struct mii_bus *internal_mdio_bus;
+ 	struct dsa_switch *ds;
+--- a/drivers/net/dsa/qca/qca8k-8xxx.c
++++ b/drivers/net/dsa/qca/qca8k-8xxx.c
+@@ -8,6 +8,9 @@
+ 
+ #include <linux/module.h>
+ #include <linux/phy.h>
++#include <linux/interrupt.h>
++#include <linux/irqdomain.h>
++#include <linux/of_irq.h>
+ #include <linux/netdevice.h>
+ #include <linux/bitfield.h>
+ #include <linux/regmap.h>
+@@ -24,6 +27,119 @@
+ #include "qca8k.h"
+ #include "qca8k_leds.h"
+ 
++#define QCA8K_GLOBAL_INT1 0x24
++#define QCA8K_GLOBAL_INT1_MASK 0x2c
++#define QCA8K_PHY_INT BIT(15)
++
++static irqreturn_t qca8k_irq_thread(int irq, void *data)
++{
++	struct qca8k_priv *priv = data;
++	u32 status;
++
++	if (regmap_read(priv->regmap, QCA8K_GLOBAL_INT1, &status))
++		return IRQ_NONE;
++	if (!(status & QCA8K_PHY_INT))
++		return IRQ_NONE;
++	handle_nested_irq(priv->phy_irq);
++	if (regmap_write(priv->regmap, QCA8K_GLOBAL_INT1, QCA8K_PHY_INT))
++		dev_err_ratelimited(priv->dev, "failed to acknowledge PHY interrupt\n");
++	return IRQ_HANDLED;
++}
++
++static void qca8k_irq_mask(struct irq_data *d)
++{
++	struct qca8k_priv *priv = irq_data_get_irq_chip_data(d);
++
++	priv->irq_mask = 0;
++}
++
++static void qca8k_irq_unmask(struct irq_data *d)
++{
++	struct qca8k_priv *priv = irq_data_get_irq_chip_data(d);
++
++	priv->irq_mask = QCA8K_PHY_INT;
++}
++
++static void qca8k_irq_lock(struct irq_data *d)
++{
++	struct qca8k_priv *priv = irq_data_get_irq_chip_data(d);
++
++	mutex_lock(&priv->irq_lock);
++}
++
++static void qca8k_irq_sync_unlock(struct irq_data *d)
++{
++	struct qca8k_priv *priv = irq_data_get_irq_chip_data(d);
++
++	if (regmap_update_bits(priv->regmap, QCA8K_GLOBAL_INT1_MASK,
++			       QCA8K_PHY_INT, priv->irq_mask))
++		dev_err(priv->dev, "failed to update PHY interrupt mask\n");
++	mutex_unlock(&priv->irq_lock);
++}
++
++static const struct irq_chip qca8k_irq_chip = {
++	.name = "qca8k-phy",
++	.irq_mask = qca8k_irq_mask,
++	.irq_unmask = qca8k_irq_unmask,
++	.irq_bus_lock = qca8k_irq_lock,
++	.irq_bus_sync_unlock = qca8k_irq_sync_unlock,
++};
++
++static int qca8k_irq_map(struct irq_domain *domain, unsigned int irq,
++			 irq_hw_number_t hwirq)
++{
++	irq_set_chip_data(irq, domain->host_data);
++	irq_set_chip_and_handler(irq, &qca8k_irq_chip, handle_simple_irq);
++	irq_set_nested_thread(irq, 1);
++	irq_set_noprobe(irq);
++	return 0;
++}
++
++static const struct irq_domain_ops qca8k_irq_domain_ops = {
++	.map = qca8k_irq_map,
++	.xlate = irq_domain_xlate_onecell,
++};
++
++static void qca8k_irq_remove(void *data)
++{
++	struct qca8k_priv *priv = data;
++
++	regmap_clear_bits(priv->regmap, QCA8K_GLOBAL_INT1_MASK, QCA8K_PHY_INT);
++	irq_dispose_mapping(priv->phy_irq);
++	irq_domain_remove(priv->irqdomain);
++}
++
++static int qca8k_irq_init(struct qca8k_priv *priv)
++{
++	int irq, ret;
++
++	if (!of_property_present(priv->dev->of_node, "interrupts") &&
++	    !of_property_present(priv->dev->of_node, "interrupts-extended"))
++		return 0;
++	irq = of_irq_get(priv->dev->of_node, 0);
++	if (irq <= 0)
++		return irq ? irq : -EINVAL;
++	mutex_init(&priv->irq_lock);
++	ret = regmap_clear_bits(priv->regmap, QCA8K_GLOBAL_INT1_MASK, QCA8K_PHY_INT);
++	if (ret)
++		return ret;
++	priv->irqdomain = irq_domain_create_linear(dev_fwnode(priv->dev), 1,
++						   &qca8k_irq_domain_ops, priv);
++	if (!priv->irqdomain)
++		return -ENOMEM;
++	priv->phy_irq = irq_create_mapping(priv->irqdomain, 0);
++	if (!priv->phy_irq) {
++		irq_domain_remove(priv->irqdomain);
++		return -ENOMEM;
++	}
++	irq_set_parent(priv->phy_irq, irq);
++	ret = devm_add_action_or_reset(priv->dev, qca8k_irq_remove, priv);
++	if (ret)
++		return ret;
++	return devm_request_threaded_irq(priv->dev, irq, NULL, qca8k_irq_thread,
++					 IRQF_ONESHOT, "qca8k", priv);
++}
++
+ static void
+ qca8k_split_addr(u32 regaddr, u16 *r1, u16 *r2, u16 *page)
+ {
+@@ -950,7 +1065,7 @@
+ 	struct device *dev = ds->dev;
+ 	struct device_node *mdio;
+ 	struct mii_bus *bus;
+-	int ret = 0;
++	int ret = 0, i;
+ 
+ 	mdio = of_get_child_by_name(dev->of_node, "mdio");
+ 	if (mdio && !of_device_is_available(mdio))
+@@ -967,6 +1082,9 @@
+ 	snprintf(bus->id, MII_BUS_ID_SIZE, "qca8k-%d.%d",
+ 		 ds->dst->index, ds->index);
+ 	bus->parent = dev;
++	if (priv->phy_irq)
++		for (i = 0; i < PHY_MAX_ADDR; i++)
++			bus->irq[i] = priv->phy_irq;
+ 
+ 	if (mdio) {
+ 		/* Check if the device tree declares the port:phy mapping */
+@@ -2227,6 +2345,9 @@
+ 	priv->ds->phylink_mac_ops = &qca8k_phylink_mac_ops;
+ 	mutex_init(&priv->reg_mutex);
+ 	dev_set_drvdata(&mdiodev->dev, priv);
++	ret = qca8k_irq_init(priv);
++	if (ret)
++		return ret;
+ 
+ 	return dsa_register_switch(priv->ds);
+ }
+--- a/drivers/net/phy/qcom/qca83xx.c
++++ b/drivers/net/phy/qcom/qca83xx.c
+@@ -278,6 +278,8 @@
+ 	.config_init		= qca83xx_config_init,
+ 	.soft_reset		= genphy_soft_reset,
+ 	.read_status		= qca8337_read_status,
++	.config_intr		= at803x_config_intr,
++	.handle_interrupt	= at803x_handle_interrupt,
+ 	.get_sset_count		= qca83xx_get_sset_count,
+ 	.get_strings		= qca83xx_get_strings,
+ 	.get_stats		= qca83xx_get_stats,
