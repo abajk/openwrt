@@ -1,0 +1,40 @@
+--- a/drivers/net/phy/qcom/at803x.c
++++ b/drivers/net/phy/qcom/at803x.c
+@@ -963,6 +963,28 @@
+ 	return 0;
+ }
+ 
++static int at8031_mdi_cable_test_start(struct phy_device *phydev)
++{
++	int ccr;
++
++	ccr = phy_read(phydev, AT803X_REG_CHIP_CONFIG);
++	if (ccr < 0)
++		return ccr;
++
++	/* Only the fixed copper modes guarantee that MDI is active and that
++	 * the standard registers used by the test refer to the copper page.
++	 */
++	switch (ccr & AT803X_MODE_CFG_MASK) {
++	case AT803X_MODE_CFG_BASET_RGMII:
++	case AT803X_MODE_CFG_BASET_SGMII:
++		if (!(ccr & AT803X_BT_BX_REG_SEL))
++			return -EOPNOTSUPP;
++		return at8031_cable_test_start(phydev);
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
+ /* AR8032, AR9331 and QCA9561 share the same cable test get status reg */
+ static int at8032_cable_test_get_status(struct phy_device *phydev,
+ 					bool *finished)
+@@ -1216,7 +1238,7 @@
+ 	.handle_interrupt	= at803x_handle_interrupt,
+ 	.get_tunable		= at803x_get_tunable,
+ 	.set_tunable		= at803x_set_tunable,
+-	.cable_test_start	= at8031_cable_test_start,
++	.cable_test_start	= at8031_mdi_cable_test_start,
+ 	.cable_test_get_status	= at8031_cable_test_get_status,
+ }, {
+ 	/* Qualcomm Atheros AR8032 */
