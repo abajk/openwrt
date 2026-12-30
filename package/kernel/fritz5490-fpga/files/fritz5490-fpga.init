@@ -1,0 +1,16 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+
+start() {
+	local firmware=avm/fritz5490-fpga.bit
+	local loader
+
+	# The SFF service loads the bitstream after starting the DECT chip and clock.
+	[ -x /usr/sbin/fritz5490-pcm-start ] && return 0
+	[ -f "/lib/firmware/$firmware" ] || return 0
+	for loader in /sys/bus/spi/drivers/xlnx-slave-spi/*/firmware; do
+		[ -e "$loader" ] || continue
+		echo "$firmware" > "$loader"
+	done
+}

@@ -1,0 +1,148 @@
+diff -urN a/Documentation/devicetree/bindings/fpga/xlnx,fpga-slave-serial.yaml b/Documentation/devicetree/bindings/fpga/xlnx,fpga-slave-serial.yaml
+--- a/Documentation/devicetree/bindings/fpga/xlnx,fpga-slave-serial.yaml	2026-12-30 14:13:04.115739693 +0100
++++ b/Documentation/devicetree/bindings/fpga/xlnx,fpga-slave-serial.yaml	2026-12-30 14:13:04.127943470 +0100
+@@ -20,13 +20,13 @@
+     https://www.xilinx.com/support/documentation/user_guides/ug470_7Series_Config.pdf
+     https://www.xilinx.com/support/documentation/application_notes/xapp583-fpga-configuration.pdf
+ 
+-allOf:
+-  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+-
+ properties:
+   compatible:
+-    enum:
+-      - xlnx,fpga-slave-serial
++    oneOf:
++      - const: xlnx,fpga-slave-serial
++      - items:
++          - const: avm,fritz5490-fpga
++          - const: xlnx,fpga-slave-serial
+ 
+   spi-cpha: true
+ 
+@@ -57,7 +57,17 @@
+   - reg
+   - prog_b-gpios
+   - done-gpios
+-  - init-b-gpios
++
++allOf:
++  - $ref: /schemas/spi/spi-peripheral-props.yaml#
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: avm,fritz5490-fpga
++    else:
++      required:
++        - init-b-gpios
+ 
+ additionalProperties: false
+ 
+diff -urN a/drivers/fpga/xilinx-core.c b/drivers/fpga/xilinx-core.c
+--- a/drivers/fpga/xilinx-core.c	2026-12-30 14:13:04.113615363 +0100
++++ b/drivers/fpga/xilinx-core.c	2026-12-30 14:15:27.426006345 +0100
+@@ -13,6 +13,7 @@
+ #include <linux/fpga/fpga-mgr.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/of.h>
++#include <linux/property.h>
+ 
+ static int get_done_gpio(struct fpga_manager *mgr)
+ {
+@@ -92,7 +93,9 @@
+ 
+ 	gpiod_set_value(core->prog_b, 1);
+ 
+-	err = wait_for_init_b(mgr, 1, 1); /* min is 500 ns */
++	err = wait_for_init_b(mgr, 1,
++		device_property_match_string(core->dev, "compatible",
++					     "avm,fritz5490-fpga") >= 0 ? 500 : 1);
+ 	if (err) {
+ 		gpiod_set_value(core->prog_b, 0);
+ 		return err;
+@@ -192,6 +195,52 @@
+ 	.write_complete = xilinx_core_write_complete,
+ };
+ 
++/* This board has no known INIT_B connection.  Its firmware is supplied
++ * separately, so allow a late userspace request after the rootfs is mounted.
++ */
++static ssize_t firmware_store(struct device *dev, struct device_attribute *attr,
++                              const char *buf, size_t count)
++{
++	struct fpga_manager *mgr = dev_get_drvdata(dev);
++	struct fpga_image_info *info;
++	char *name;
++	int ret;
++
++	info = fpga_image_info_alloc(dev);
++	if (!info)
++		return -ENOMEM;
++	name = devm_kmalloc(dev, count + 1, GFP_KERNEL);
++	if (!name) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	memcpy(name, buf, count);
++	name[count] = '\0';
++	info->firmware_name = name;
++	if (strim(name) != name || !*name || strchr(name, '\n')) {
++		ret = -EINVAL;
++		goto out;
++	}
++	info->config_complete_timeout_us = 1000000;
++	ret = fpga_mgr_lock(mgr);
++	if (!ret) {
++		ret = fpga_mgr_load(mgr, info);
++		fpga_mgr_unlock(mgr);
++	}
++out:
++	fpga_image_info_free(info);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_WO(firmware);
++
++static struct attribute *fritz5490_attrs[] = {
++	&dev_attr_firmware.attr,
++	NULL,
++};
++static const struct attribute_group fritz5490_group = {
++	.attrs = fritz5490_attrs,
++};
++
+ int xilinx_core_probe(struct xilinx_fpga_core *core)
+ {
+ 	struct fpga_manager *mgr;
+@@ -206,8 +255,12 @@
+ 		return dev_err_probe(core->dev, PTR_ERR(core->prog_b),
+ 				     "Failed to get PROGRAM_B gpio\n");
+ 
+-	core->init_b = xilinx_core_devm_gpiod_get(core->dev, "init", "init-b",
+-						  GPIOD_IN);
++	if (device_property_match_string(core->dev, "compatible",
++					 "avm,fritz5490-fpga") >= 0)
++		core->init_b = devm_gpiod_get_optional(core->dev, "init", GPIOD_IN);
++	else
++		core->init_b = xilinx_core_devm_gpiod_get(core->dev, "init",
++						      "init-b", GPIOD_IN);
+ 	if (IS_ERR(core->init_b))
+ 		return dev_err_probe(core->dev, PTR_ERR(core->init_b),
+ 				     "Failed to get INIT_B gpio\n");
+@@ -220,7 +273,15 @@
+ 	mgr = devm_fpga_mgr_register(core->dev,
+ 				     "Xilinx Slave Serial FPGA Manager",
+ 				     &xilinx_core_ops, core);
+-	return PTR_ERR_OR_ZERO(mgr);
++	if (IS_ERR(mgr))
++		return PTR_ERR(mgr);
++
++	if (device_property_match_string(core->dev, "compatible",
++					 "avm,fritz5490-fpga") >= 0) {
++		dev_set_drvdata(core->dev, mgr);
++		return devm_device_add_group(core->dev, &fritz5490_group);
++	}
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(xilinx_core_probe);
+ 

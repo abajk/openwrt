@@ -1,0 +1,33 @@
+Lantiq TDM/PCM for FRITZ!Box 5490
+=================================
+
+Imported from https://github.com/openDECTcell/kmod-lantiq-tdm-pcm at
+commit 1ba5ef1ffeaf920d830d7888621fb84336773578. Licence notices are
+preserved. The fallback board list also includes avm,fritz5490 and
+avm,fritz5490-micron, and the timer setup supports Linux 6.18. The module
+is not autoloaded; load lantiq_tdm_pcm when its transport is needed.
+
+The 5490 shares the 7490's PCM pin mapping. After booting the DECT firmware,
+providing a 12 MHz FPGA clock on GPIO7, and loading the AVM FPGA bitstream,
+/dev/tdm-pcm0 received 15-word frames at approximately 8 kHz. A 3-second
+test read 24,192 frames with no sequence gaps or flagged dropped blocks;
+FPGA register 0x28 was observed as 0xcba9ed00. The test used the vendor
+idle-frame values documented by openDECTcell, with align_start=1. The separate fritz5490-sff-init package orchestrates these components for
+SFF access. It does not provide a DECT telephony service.
+
+FRITZ!Box 5490 SFF adapter
+--------------------------
+
+When PCM is running with 15 slots and keep_running=1, closing the PCM
+character device registers a virtual I2C adapter for the soldered SFF
+module. The device tree connects it to sff,sff. The bridge translates
+combined offset-write/read transactions for 0x50 and 0x51 into read-only
+PCM mail requests and assembles up to 128 bytes from the replies. EEPROM
+writes and independent pointer-only writes return -EOPNOTSUPP.
+
+The bridge requires the DECT firmware, 12 MHz FPGA clock, FPGA bitstream,
+and an initialized PCM engine. The fritz5490-sff-init package starts them using files from the
+fritz5490-sff-firmware package. See its README for paths and limitations. It uses control slot 9 and takes exclusive ownership while a read
+is in progress. A process holding /dev/tdm-pcm0 prevents adapter transfers;
+there is not yet a shared DECT/PCM mail dispatcher. A timeout is reported as an error; the wire protocol has no
+transaction identifier, so matching uses the address and offset.

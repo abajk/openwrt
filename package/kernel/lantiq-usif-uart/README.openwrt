@@ -1,0 +1,15 @@
+Lantiq USIF UART for FRITZ!Box 5490
+====================================
+
+Imported from https://github.com/openDECTcell/kmod-lantiq-usif-uart
+at commit 9637c07b1535bd0030d594cd94f179a9edaafd96. The GPL licence
+and copyright notices in the source files are preserved. The fallback board
+list also includes avm,fritz5490 and avm,fritz5490-micron. The module is not
+autoloaded; load lantiq_usif_uart when a DECT firmware loader needs it.
+
+Tested on a 5490 with Linux 6.18.71: /dev/ttyUSIF0, a 100 MHz module
+clock and an upload of both FRITZ!OS 7.31 DECT firmware stages at 9600 and
+230400 baud. This test used openDECTcell's firmware loader and a temporary
+adaptation of its chip-control module: GPIO30 is reset and GPIO11 must be
+held low during reset release and then restored to USIF RX. This package
+alone does not provide the firmware loader or chip-control module.

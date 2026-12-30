@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+
+START=96
+
+start() {
+	local dir=/lib/firmware/avm
+	local first="$dir/dectfw_firstlevel_441.hex"
+	local second="$dir/dectfw_secondlevel_441.hex"
+	local bit="$dir/fritz5490-fpga.bit"
+	local loader f found=0
+
+	case "$(board_name)" in
+		avm,fritz5490|avm,fritz5490-micron) ;;
+		*) return 0 ;;
+	esac
+	if [ -e /var/run/fritz5490-sff.ready ]; then
+		return 0
+	fi
+	for f in "$first" "$second" "$bit"; do
+		[ -r "$f" ] || { logger -t fritz5490-sff "Missing firmware: $f"; return 1; }
+	done
+	modprobe lantiq_usif_uart || return 1
+	modprobe opendectcell || return 1
+	modprobe fritz5490_sff_clock || return 1
+	modprobe i2c-core || return 1
+	if ! grep -q '^lantiq_tdm_pcm ' /proc/modules; then
+		insmod lantiq_tdm_pcm align_start=1 keep_running=1 || return 1
+	fi
+	if [ "$(cat /sys/module/lantiq_tdm_pcm/parameters/keep_running)" != Y ] ||
+	   [ "$(cat /sys/module/lantiq_tdm_pcm/parameters/align_start)" != Y ]; then
+		logger -t fritz5490-sff 'PCM module must use align_start=1 keep_running=1'
+		return 1
+	fi
+	/usr/sbin/dect-fwload --uart /dev/ttyUSIF0 --dect-dev /dev/dect0 \
+		--first "$first" --second "$second" --mode 0x100 --listen 0 || {
+		logger -t fritz5490-sff 'DECT firmware upload failed'; return 1;
+	}
+	sleep 2
+	for loader in /sys/bus/spi/drivers/xlnx-slave-spi/*/firmware; do
+		[ -e "$loader" ] || continue
+		found=1
+		echo avm/fritz5490-fpga.bit > "$loader" || return 1
+	done
+	[ "$found" = 1 ] || { logger -t fritz5490-sff 'FPGA manager not found'; return 1; }
+	/usr/sbin/fritz5490-pcm-start || { logger -t fritz5490-sff 'PCM start failed'; return 1; }
+	# The SFF device may have deferred its probe before the I2C adapter existed.
+	# Registering an adapter without binding an I2C driver does not wake it.
+	modprobe sfp || { logger -t fritz5490-sff 'SFF driver unavailable'; return 1; }
+	if [ ! -L /sys/bus/platform/devices/optical-module/driver ]; then
+		echo optical-module > /sys/bus/platform/drivers_probe || {
+			logger -t fritz5490-sff 'Cannot retry SFF probe'; return 1;
+		}
+	fi
+	if [ ! -L /sys/bus/platform/devices/optical-module/driver ]; then
+		logger -t fritz5490-sff 'SFF driver did not bind'
+		return 1
+	fi
+	touch /var/run/fritz5490-sff.ready
+	logger -t fritz5490-sff 'SFF transport initialized'
+}

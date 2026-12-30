@@ -7,6 +7,34 @@
 / {
 	compatible = "avm,fritz5490", "lantiq,xway", "lantiq,vr9";
 	model = "AVM FRITZ!Box 5490/5491";
+
+	sff_i2c: sff-i2c {
+		compatible = "avm,fritz5490-sff-i2c";
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	sff: optical-module {
+		compatible = "sff,sff";
+		i2c-bus = <&sff_i2c>;
+	};
+
+	fpga-spi {
+		compatible = "spi-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		num-chipselects = <0>;
+		sck-gpios = <&gpio 28 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&gpio 20 GPIO_ACTIVE_HIGH>;
+
+		fpga@0 {
+			compatible = "avm,fritz5490-fpga", "xlnx,fpga-slave-serial";
+			reg = <0>;
+			spi-max-frequency = <1000000>;
+			prog_b-gpios = <&gpio 15 GPIO_ACTIVE_LOW>;
+			done-gpios = <&gpio 19 GPIO_ACTIVE_HIGH>;
+		};
+	};
 };
 
 &aliases {
@@ -48,6 +76,7 @@
 
 	phy6: ethernet-phy@6 {
 		reg = <0x06>;
+		sfp = <&sff>;
 		reset-gpios = <&gpio 32 GPIO_ACTIVE_LOW>;
 		interrupt-parent = <&icu0>;
 		interrupts = <40>;
