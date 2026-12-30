@@ -72,6 +72,8 @@
 &gswip_mdio {
 	phy5: ethernet-phy@5 {
 		reg = <0x05>;
+		interrupt-parent = <&icu0>;
+		interrupts = <122>;
 	};
 
 	phy6: ethernet-phy@6 {
@@ -84,6 +86,8 @@
 
 	phy9: ethernet-phy@9 {
 		reg = <0x09>;
+		interrupt-parent = <&icu0>;
+		interrupts = <121>;
 	};
 
 	ethernet-switch@0 {
