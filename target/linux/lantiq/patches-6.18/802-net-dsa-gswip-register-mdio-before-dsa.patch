@@ -1,0 +1,52 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Date: Thu, 31 Dec 2026 12:10:52 +0100
+Subject: [PATCH] net: dsa: lantiq: register MDIO bus before DSA switch
+
+Registering the GSWIP MDIO bus scans its child PHYs and can synchronously
+probe another DSA switch driver. If this happens from gswip_setup() during
+dsa_register_switch(), the nested DSA registration tries to take
+dsa2_mutex again and deadlocks.
+
+Register the MDIO bus from gswip_probe() before calling
+dsa_register_switch() so that MDIO child devices are probed outside the DSA
+registration lock.
+
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/dsa/lantiq/lantiq_gswip.c | 18 ++++++++++--------
+ 1 file changed, 11 insertions(+), 7 deletions(-)
+
+--- a/drivers/net/dsa/lantiq/lantiq_gswip.c
++++ b/drivers/net/dsa/lantiq/lantiq_gswip.c
+@@ -636,13 +636,6 @@
+ 	/* Configure the MDIO Clock 2.5 MHz */
+ 	gswip_mdio_mask(priv, 0xff, 0x09, GSWIP_MDIO_MDC_CFG1);
+ 
+-	/* bring up the mdio bus */
+-	err = gswip_mdio(priv);
+-	if (err) {
+-		dev_err(priv->dev, "mdio bus setup failed\n");
+-		return err;
+-	}
+-
+ 	/* Disable the xMII interface and clear it's isolation bit */
+ 	for (i = 0; i < priv->hw_info->max_ports; i++)
+ 		gswip_mii_mask_cfg(priv,
+@@ -1991,6 +1984,17 @@
+ 					     "gphy fw probe failed\n");
+ 	}
+ 
++	/* Register the MDIO bus before DSA takes dsa2_mutex. A switch on this
++	 * bus can register with DSA synchronously while the bus is scanned.
++	 */
++	gswip_mdio_w(priv, 0x0, GSWIP_MDIO_MDC_CFG0);
++	gswip_mdio_mask(priv, 0xff, 0x09, GSWIP_MDIO_MDC_CFG1);
++	err = gswip_mdio(priv);
++	if (err) {
++		dev_err_probe(dev, err, "mdio bus setup failed\n");
++		goto gphy_fw_remove;
++	}
++
+ 	err = dsa_register_switch(priv->ds);
+ 	if (err) {
+ 		dev_err_probe(dev, err, "dsa switch registration failed\n");

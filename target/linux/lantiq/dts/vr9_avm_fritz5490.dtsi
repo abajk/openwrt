@@ -77,9 +77,11 @@
 	};
 
 	phy6: ethernet-phy@6 {
+		compatible = "ethernet-phy-id004d.d074";
 		reg = <0x06>;
 		sfp = <&sff>;
 		reset-gpios = <&gpio 32 GPIO_ACTIVE_LOW>;
+		reset-deassert-us = <10000>;
 		interrupt-parent = <&icu0>;
 		interrupts = <40>;
 	};
