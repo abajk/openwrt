@@ -1,0 +1,155 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] net: ethernet: lantiq: xrx200: resize RX ring on MTU changes
+
+The RX ring is only reallocated when the MTU grows. The maximum MTU is
+limited so the burst-aligned RX DMA buffer size remains representable in
+its u16 field. On an MTU decrease,
+the driver updates rx_skb_size but keeps the larger buffers and DMA
+descriptors. A packet already in the ring can then be passed to
+build_skb() with a too small size, allowing skb_put() to run past the skb
+tail and trigger skb_over_panic.
+
+Rebuild the RX ring for both MTU growth and shrink. Allocate and map a
+complete replacement ring before changing the active one, so allocation
+failure leaves the existing ring intact. Drop any incomplete packet while
+the ring is stopped, then unmap and free the old buffers as they are
+replaced.
+
+Fixes: 998ac358019e ("net: lantiq: add support for jumbo frames")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/ethernet/lantiq_xrx200.c | 86 ++++++++++++++++++++++++++----------
+ 1 file changed, 69 insertions(+), 17 deletions(-)
+
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -90,6 +90,11 @@
+ 	__iomem void *pmac_reg;
+ };
+ 
++struct xrx200_rx_buffer {
++	void *buf;
++	dma_addr_t mapping;
++};
++
+ static u32 xrx200_pmac_r32(struct xrx200_priv *priv, u32 offset)
+ {
+ 	return __raw_readl(priv->pmac_reg + offset);
+@@ -413,19 +418,23 @@
+ {
+ 	struct xrx200_priv *priv = netdev_priv(net_dev);
+ 	struct xrx200_chan *ch_rx = &priv->chan_rx;
++	struct xrx200_rx_buffer *new_ring;
++	u16 old_rx_buf_size = priv->rx_buf_size;
++	u16 new_rx_buf_size = xrx200_buffer_size(new_mtu);
++	u16 new_rx_skb_size = xrx200_skb_size(new_rx_buf_size);
+ 	int old_mtu = net_dev->mtu;
+ 	bool running = false;
+-	void *buff;
+ 	int curr_desc;
++	int i;
+ 	int ret = 0;
+ 
+-	WRITE_ONCE(net_dev->mtu, new_mtu);
+-	priv->rx_buf_size = xrx200_buffer_size(new_mtu);
+-	priv->rx_skb_size = xrx200_skb_size(priv->rx_buf_size);
+-
+-	if (new_mtu <= old_mtu)
++	if (new_mtu == old_mtu)
+ 		return ret;
+ 
++	new_ring = kcalloc(LTQ_DESC_NUM, sizeof(*new_ring), GFP_KERNEL);
++	if (!new_ring)
++		return -ENOMEM;
++
+ 	running = netif_running(net_dev);
+ 	if (running) {
+ 		napi_disable(&ch_rx->napi);
+@@ -434,26 +443,67 @@
+ 
+ 	xrx200_poll_rx(&ch_rx->napi, LTQ_DESC_NUM);
+ 	curr_desc = ch_rx->dma.desc;
++	if (ch_rx->skb_head) {
++		dev_kfree_skb_any(ch_rx->skb_head);
++		ch_rx->skb_head = NULL;
++		ch_rx->skb_tail = NULL;
++	}
+ 
+-	for (ch_rx->dma.desc = 0; ch_rx->dma.desc < LTQ_DESC_NUM;
+-	     ch_rx->dma.desc++) {
+-		buff = ch_rx->rx_buff[ch_rx->dma.desc];
+-		ret = xrx200_alloc_buf(ch_rx, netdev_alloc_frag);
+-		if (ret) {
+-			WRITE_ONCE(net_dev->mtu, old_mtu);
+-			priv->rx_buf_size = xrx200_buffer_size(old_mtu);
+-			priv->rx_skb_size = xrx200_skb_size(priv->rx_buf_size);
+-			break;
++	/* Allocate the complete new ring before replacing any existing buffers. */
++	for (i = 0; i < LTQ_DESC_NUM; i++) {
++		new_ring[i].buf = netdev_alloc_frag(new_rx_skb_size);
++		if (!new_ring[i].buf) {
++			ret = -ENOMEM;
++			goto free_new_ring;
+ 		}
+-		skb_free_frag(buff);
++
++		new_ring[i].mapping = dma_map_single(priv->dev, new_ring[i].buf,
++						     new_rx_buf_size,
++						     DMA_FROM_DEVICE);
++		if (dma_mapping_error(priv->dev, new_ring[i].mapping)) {
++			skb_free_frag(new_ring[i].buf);
++			new_ring[i].buf = NULL;
++			ret = -ENOMEM;
++			goto free_new_ring;
++		}
++	}
++
++	priv->rx_buf_size = new_rx_buf_size;
++	priv->rx_skb_size = new_rx_skb_size;
++	WRITE_ONCE(net_dev->mtu, new_mtu);
++	for (i = 0; i < LTQ_DESC_NUM; i++) {
++		struct ltq_dma_desc *desc = &ch_rx->dma.desc_base[i];
++		dma_addr_t mapping = desc->addr - NET_SKB_PAD - NET_IP_ALIGN;
++
++		dma_unmap_single(priv->dev, mapping, old_rx_buf_size,
++				 DMA_FROM_DEVICE);
++		skb_free_frag(ch_rx->rx_buff[i]);
++		ch_rx->rx_buff[i] = new_ring[i].buf;
++		desc->addr = new_ring[i].mapping + NET_SKB_PAD + NET_IP_ALIGN;
++		desc->ctl = LTQ_DMA_OWN | LTQ_DMA_RX_OFFSET(NET_IP_ALIGN) |
++			    new_rx_buf_size;
++	}
++	ret = 0;
++	goto restart_rx;
++
++free_new_ring:
++	for (i = 0; i < LTQ_DESC_NUM; i++) {
++		if (!new_ring[i].buf)
++			continue;
++
++		dma_unmap_single(priv->dev, new_ring[i].mapping, new_rx_buf_size,
++				 DMA_FROM_DEVICE);
++		skb_free_frag(new_ring[i].buf);
+ 	}
+ 
++restart_rx:
+ 	ch_rx->dma.desc = curr_desc;
+ 	if (running) {
+ 		napi_enable(&ch_rx->napi);
+ 		ltq_dma_open(&ch_rx->dma);
+ 		ltq_dma_enable_irq(&ch_rx->dma);
+ 	}
++	kfree(new_ring);
+ 
+ 	return ret;
+ }
+@@ -635,6 +640,8 @@
+ 	net_dev->netdev_ops = &xrx200_netdev_ops;
+ 	SET_NETDEV_DEV(net_dev, dev);
+ 	net_dev->min_mtu = ETH_ZLEN;
+-	net_dev->max_mtu = XRX200_DMA_DATA_LEN - xrx200_max_frame_len(0);
++	net_dev->max_mtu = round_down(XRX200_DMA_DATA_LEN,
++				      4 * XRX200_DMA_BURST_LEN) -
++			   xrx200_max_frame_len(0);
+ 	priv->rx_buf_size = xrx200_buffer_size(ETH_DATA_LEN);
+ 	priv->rx_skb_size = xrx200_skb_size(priv->rx_buf_size);

@@ -1,0 +1,34 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] net: ethernet: lantiq: xrx200: bound MTU to RX skb size
+
+Patch 802 bounds the burst-aligned DMA buffer to the u16 rx_buf_size
+limit. The skb allocation also needs room for aligned NET_SKB_PAD,
+NET_IP_ALIGN and skb_shared_info; at that limit the allocation size can
+exceed U16_MAX.
+
+Keep the allocation size in u16 and lower max_mtu so the aligned skb
+allocation also fits its type.
+
+Fixes: e015593573b3 ("net: lantiq_xrx200: convert to build_skb")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/ethernet/lantiq_xrx200.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -635,9 +635,11 @@
+ 	net_dev->netdev_ops = &xrx200_netdev_ops;
+ 	SET_NETDEV_DEV(net_dev, dev);
+ 	net_dev->min_mtu = ETH_ZLEN;
+-	net_dev->max_mtu = round_down(XRX200_DMA_DATA_LEN,
+-				      4 * XRX200_DMA_BURST_LEN) -
+-			   xrx200_max_frame_len(0);
++	net_dev->max_mtu = round_down(U16_MAX -
++				      SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) -
++				      SKB_DATA_ALIGN(NET_SKB_PAD + NET_IP_ALIGN),
++				      4 * XRX200_DMA_BURST_LEN) -
++			   xrx200_max_frame_len(0);
+ 	priv->rx_buf_size = xrx200_buffer_size(ETH_DATA_LEN);
+ 	priv->rx_skb_size = xrx200_skb_size(priv->rx_buf_size);
+ 

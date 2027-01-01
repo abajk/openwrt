@@ -1,0 +1,149 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] MIPS: lantiq: return DMA ring allocation errors
+
+ltq_dma_alloc() does not check whether dma_alloc_coherent() succeeded and
+programs the DMA controller with the resulting address. On allocation
+failure this leaves the channel without a descriptor ring and callers
+continue to initialize descriptors through a NULL pointer.
+
+Return allocation errors from the Lantiq DMA helpers and handle them in
+the ETOP and XRX200 drivers before using the ring.
+
+Fixes: 171bb2f19ed6 ("MIPS: Lantiq: Add initial support for Lantiq SoCs")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ 4 files changed, 33 insertions(+), 11 deletions(-)
+
+--- a/arch/mips/lantiq/xway/dma.c
++++ b/arch/mips/lantiq/xway/dma.c
+@@ -118,7 +118,7 @@
+ }
+ EXPORT_SYMBOL_GPL(ltq_dma_close);
+ 
+-static void
++static int
+ ltq_dma_alloc(struct ltq_dma_channel *ch)
+ {
+ 	unsigned long flags;
+@@ -127,6 +127,8 @@
+ 	ch->desc_base = dma_alloc_coherent(ch->dev,
+ 					   LTQ_DESC_NUM * LTQ_DESC_SIZE,
+ 					   &ch->phys, GFP_ATOMIC);
++	if (!ch->desc_base)
++		return -ENOMEM;
+ 
+ 	spin_lock_irqsave(&ltq_dma_lock, flags);
+ 	ltq_dma_w32(ch->nr, LTQ_DMA_CS);
+@@ -138,35 +140,47 @@
+ 	while (ltq_dma_r32(LTQ_DMA_CCTRL) & DMA_CHAN_RST)
+ 		;
+ 	spin_unlock_irqrestore(&ltq_dma_lock, flags);
++
++	return 0;
+ }
+ 
+-void
++int
+ ltq_dma_alloc_tx(struct ltq_dma_channel *ch)
+ {
+ 	unsigned long flags;
++	int ret;
+ 
+-	ltq_dma_alloc(ch);
++	ret = ltq_dma_alloc(ch);
++	if (ret)
++		return ret;
+ 
+ 	spin_lock_irqsave(&ltq_dma_lock, flags);
+ 	ltq_dma_w32(DMA_DESCPT, LTQ_DMA_CIE);
+ 	ltq_dma_w32_mask(0, 1 << ch->nr, LTQ_DMA_IRNEN);
+ 	ltq_dma_w32(DMA_WEIGHT | DMA_TX, LTQ_DMA_CCTRL);
+ 	spin_unlock_irqrestore(&ltq_dma_lock, flags);
++
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(ltq_dma_alloc_tx);
+ 
+-void
++int
+ ltq_dma_alloc_rx(struct ltq_dma_channel *ch)
+ {
+ 	unsigned long flags;
++	int ret;
+ 
+-	ltq_dma_alloc(ch);
++	ret = ltq_dma_alloc(ch);
++	if (ret)
++		return ret;
+ 
+ 	spin_lock_irqsave(&ltq_dma_lock, flags);
+ 	ltq_dma_w32(DMA_DESCPT, LTQ_DMA_CIE);
+ 	ltq_dma_w32_mask(0, 1 << ch->nr, LTQ_DMA_IRNEN);
+ 	ltq_dma_w32(DMA_WEIGHT, LTQ_DMA_CCTRL);
+ 	spin_unlock_irqrestore(&ltq_dma_lock, flags);
++
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(ltq_dma_alloc_rx);
+ 
+--- a/arch/mips/include/asm/mach-lantiq/xway/xway_dma.h
++++ b/arch/mips/include/asm/mach-lantiq/xway/xway_dma.h
+@@ -42,8 +42,8 @@
+ extern void ltq_dma_ack_irq(struct ltq_dma_channel *ch);
+ extern void ltq_dma_open(struct ltq_dma_channel *ch);
+ extern void ltq_dma_close(struct ltq_dma_channel *ch);
+-extern void ltq_dma_alloc_tx(struct ltq_dma_channel *ch);
+-extern void ltq_dma_alloc_rx(struct ltq_dma_channel *ch);
++extern int ltq_dma_alloc_tx(struct ltq_dma_channel *ch);
++extern int ltq_dma_alloc_rx(struct ltq_dma_channel *ch);
+ extern void ltq_dma_free(struct ltq_dma_channel *ch);
+ extern void ltq_dma_init_port(int p, int tx_burst, int rx_burst);
+ 
+--- a/drivers/net/ethernet/lantiq_etop.c
++++ b/drivers/net/ethernet/lantiq_etop.c
+@@ -409,7 +409,9 @@
+ 
+ 	priv->txch.dma.nr = tx;
+ 	priv->txch.dma.dev = &priv->pdev->dev;
+-	ltq_dma_alloc_tx(&priv->txch.dma);
++	err = ltq_dma_alloc_tx(&priv->txch.dma);
++	if (err)
++		goto err_out;
+ 	err = request_irq(priv->tx_irq, ltq_etop_dma_irq, 0, "eth_tx", priv);
+ 	if (err) {
+ 		netdev_err(dev, "failed to allocate tx irq\n");
+@@ -419,7 +421,9 @@
+ 
+ 	priv->rxch.dma.nr = rx;
+ 	priv->rxch.dma.dev = &priv->pdev->dev;
+-	ltq_dma_alloc_rx(&priv->rxch.dma);
++	err = ltq_dma_alloc_rx(&priv->rxch.dma);
++	if (err)
++		goto err_out;
+ 	for (priv->rxch.dma.desc = 0; priv->rxch.dma.desc < LTQ_DESC_NUM;
+ 			priv->rxch.dma.desc++) {
+ 		if (ltq_etop_alloc_skb(&priv->rxch)) {
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -576,7 +576,9 @@
+ 	ch_rx->dma.dev = priv->dev;
+ 	ch_rx->priv = priv;
+ 
+-	ltq_dma_alloc_rx(&ch_rx->dma);
++	ret = ltq_dma_alloc_rx(&ch_rx->dma);
++	if (ret)
++		goto rx_free;
+ 	for (ch_rx->dma.desc = 0; ch_rx->dma.desc < LTQ_DESC_NUM;
+ 	     ch_rx->dma.desc++) {
+ 		ret = xrx200_alloc_buf(ch_rx, netdev_alloc_frag);
+@@ -596,7 +598,9 @@
+ 	ch_tx->dma.dev = priv->dev;
+ 	ch_tx->priv = priv;
+ 
+-	ltq_dma_alloc_tx(&ch_tx->dma);
++	ret = ltq_dma_alloc_tx(&ch_tx->dma);
++	if (ret)
++		goto rx_ring_free;
+ 	ret = devm_request_irq(priv->dev, ch_tx->dma.irq, xrx200_dma_irq, 0,
+ 			       "xrx200_net_tx", &priv->chan_tx);
+ 	if (ret) {

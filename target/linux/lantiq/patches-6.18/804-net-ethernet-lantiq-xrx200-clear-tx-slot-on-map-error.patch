@@ -1,0 +1,26 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] net: ethernet: lantiq: xrx200: clear TX slot on DMA map error
+
+xrx200_start_xmit() stores the skb in the TX ring before mapping it for
+DMA. If dma_map_single() fails, the error path frees the skb but leaves
+the ring slot non-NULL. The next packet then treats the slot as busy and
+can stop the TX queue permanently.
+
+Clear the slot before freeing the skb.
+
+Fixes: 5c7a5ddaf069 ("NET: MIPS: lantiq: adds xrx200-net")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/ethernet/lantiq_xrx200.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -415,6 +415,7 @@
+ 	return NETDEV_TX_OK;
+ 
+ err_drop:
++	ch->skb[ch->dma.desc] = NULL;
+ 	dev_kfree_skb(skb);
+ 	net_dev->stats.tx_dropped++;
+ 	net_dev->stats.tx_errors++;

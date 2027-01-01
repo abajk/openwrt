@@ -1,0 +1,32 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] net: ethernet: lantiq: xrx200: unmap completed TX buffers
+
+The driver maps each transmitted skb with dma_map_single(), but never
+unmaps the mapping after DMA completes. This leaks streaming DMA mappings
+and leaves the mapping lifecycle incomplete.
+
+Recover the DMA address from the descriptor and unmap it before releasing
+the skb.
+
+Fixes: 5c7a5ddaf069 ("NET: MIPS: lantiq: adds xrx200-net")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/ethernet/lantiq_xrx200.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -337,10 +337,13 @@
+ 
+ 		if ((desc->ctl & (LTQ_DMA_OWN | LTQ_DMA_C)) == LTQ_DMA_C) {
+ 			struct sk_buff *skb = ch->skb[ch->tx_free];
++			dma_addr_t mapping = desc->addr + ((desc->ctl >> 23) & 0x1f);
+ 
+ 			pkts++;
+ 			bytes += skb->len;
+ 			ch->skb[ch->tx_free] = NULL;
++			dma_unmap_single(ch->priv->dev, mapping, skb->len,
++					 DMA_TO_DEVICE);
+ 			consume_skb(skb);
+ 			memset(&ch->dma.desc_base[ch->tx_free], 0,
+ 			       sizeof(struct ltq_dma_desc));

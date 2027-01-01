@@ -1,0 +1,92 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] net: ethernet: lantiq: xrx200: unmap RX buffers on cleanup
+
+RX buffers are streaming-mapped for DMA and are unmapped when replaced,
+but the buffers remaining at probe failure or device removal are freed
+without dma_unmap_single(). The cleanup path also frees the coherent
+ring before accessing its descriptors to find the mappings.
+
+Unmap and free each allocated RX buffer while the descriptor ring is
+still valid, and use the same cleanup for partial ring initialization.
+
+Fixes: e015593573b3 ("net: lantiq_xrx200: convert to build_skb")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/ethernet/lantiq_xrx200.c | 36 ++++++++++++++++++++++------------
+ 1 file changed, 23 insertions(+), 13 deletions(-)
+
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -230,6 +230,26 @@
+ 	return ret;
+ }
+ 
++static void xrx200_free_rx_ring(struct xrx200_chan *ch)
++{
++	struct xrx200_priv *priv = ch->priv;
++	int i;
++
++	for (i = 0; i < LTQ_DESC_NUM; i++) {
++		struct ltq_dma_desc *desc = &ch->dma.desc_base[i];
++		dma_addr_t mapping;
++
++		if (!ch->rx_buff[i])
++			continue;
++
++		mapping = desc->addr - NET_SKB_PAD - NET_IP_ALIGN;
++		dma_unmap_single(priv->dev, mapping, priv->rx_buf_size,
++				 DMA_FROM_DEVICE);
++		skb_free_frag(ch->rx_buff[i]);
++		ch->rx_buff[i] = NULL;
++	}
++}
++
+ static int xrx200_hw_receive(struct xrx200_chan *ch)
+ {
+ 	struct xrx200_priv *priv = ch->priv;
+@@ -548,7 +568,6 @@
+ 	struct xrx200_chan *ch_rx = &priv->chan_rx;
+ 	struct xrx200_chan *ch_tx = &priv->chan_tx;
+ 	int ret = 0;
+-	int i;
+ 
+ 	ltq_dma_init_port(DMA_PORT_ETOP, XRX200_DMA_BURST_LEN,
+ 			  XRX200_DMA_BURST_LEN);
+@@ -562,7 +581,7 @@
+ 	     ch_rx->dma.desc++) {
+ 		ret = xrx200_alloc_buf(ch_rx, netdev_alloc_frag);
+ 		if (ret)
+-			goto rx_free;
++			goto rx_ring_free;
+ 	}
+ 	ch_rx->dma.desc = 0;
+ 	ret = devm_request_irq(priv->dev, ch_rx->dma.irq, xrx200_dma_irq, 0,
+@@ -592,11 +611,7 @@
+ 	ltq_dma_free(&ch_tx->dma);
+ 
+ rx_ring_free:
+-	/* free the allocated RX ring */
+-	for (i = 0; i < LTQ_DESC_NUM; i++) {
+-		if (priv->chan_rx.skb[i])
+-			skb_free_frag(priv->chan_rx.rx_buff[i]);
+-	}
++	xrx200_free_rx_ring(ch_rx);
+ 
+ rx_free:
+ 	ltq_dma_free(&ch_rx->dma);
+@@ -605,14 +620,9 @@
+ 
+ static void xrx200_hw_cleanup(struct xrx200_priv *priv)
+ {
+-	int i;
+-
++	xrx200_free_rx_ring(&priv->chan_rx);
+ 	ltq_dma_free(&priv->chan_tx.dma);
+ 	ltq_dma_free(&priv->chan_rx.dma);
+-
+-	/* free the allocated RX ring */
+-	for (i = 0; i < LTQ_DESC_NUM; i++)
+-		skb_free_frag(priv->chan_rx.rx_buff[i]);
+ }
+ 
+ static int xrx200_probe(struct platform_device *pdev)

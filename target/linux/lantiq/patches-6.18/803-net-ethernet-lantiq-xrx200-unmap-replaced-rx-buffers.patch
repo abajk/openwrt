@@ -1,0 +1,33 @@
+From: Aleksander Jan Bajkowski <olek2@wp.pl>
+Subject: [PATCH] net: ethernet: lantiq: xrx200: unmap replaced RX buffers
+
+When a received buffer is replaced, the driver maps the new buffer but
+never unmaps the completed buffer before handing it to the stack. This
+leaks one streaming DMA mapping for every received buffer.
+
+Unmap the old buffer after the replacement allocation and DMA mapping
+succeed, before the old buffer is returned to the network stack.
+
+Fixes: e015593573b3 ("net: lantiq_xrx200: convert to build_skb")
+Signed-off-by: Aleksander Jan Bajkowski <olek2@wp.pl>
+---
+ drivers/net/ethernet/lantiq_xrx200.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+--- a/drivers/net/ethernet/lantiq_xrx200.c
++++ b/drivers/net/ethernet/lantiq_xrx200.c
+@@ -211,6 +211,14 @@
+ 		ret = -ENOMEM;
+ 		goto skip;
+ 	}
++	if (buf) {
++		dma_addr_t old_mapping =
++			ch->dma.desc_base[ch->dma.desc].addr -
++			NET_SKB_PAD - NET_IP_ALIGN;
++
++		dma_unmap_single(priv->dev, old_mapping, priv->rx_buf_size,
++				 DMA_FROM_DEVICE);
++	}
+ 
+ 	ch->dma.desc_base[ch->dma.desc].addr = mapping + NET_SKB_PAD + NET_IP_ALIGN;
+ 	/* Make sure the address is written before we give it to HW */
